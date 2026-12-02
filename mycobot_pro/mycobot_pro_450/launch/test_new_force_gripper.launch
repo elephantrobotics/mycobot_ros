@@ -1,0 +1,13 @@
+<launch>
+	<!-- Compatibility entry point for the new-structure F100 test command. -->
+	<arg name="model" default="" />
+	<arg name="rvizconfig" default="" />
+	<arg name="gui" default="true" />
+	<include file="$(find mycobot_pro_450)/launch/test.launch">
+		<arg name="urdf" value="v2" />
+		<arg name="gripper" value="f100" />
+		<arg name="model" value="$(arg model)" />
+		<arg name="rvizconfig" value="$(arg rvizconfig)" />
+		<arg name="gui" value="$(arg gui)" />
+	</include>
+</launch>

@@ -1,0 +1,13 @@
+<launch>
+	<!-- Compatibility entry point for the new-structure arm-only test command. -->
+	<arg name="model" default="" />
+	<arg name="rvizconfig" default="" />
+	<arg name="gui" default="true" />
+	<include file="$(find mycobot_pro_450)/launch/test.launch">
+		<arg name="urdf" value="v2" />
+		<arg name="gripper" value="none" />
+		<arg name="model" value="$(arg model)" />
+		<arg name="rvizconfig" value="$(arg rvizconfig)" />
+		<arg name="gui" value="$(arg gui)" />
+	</include>
+</launch>
