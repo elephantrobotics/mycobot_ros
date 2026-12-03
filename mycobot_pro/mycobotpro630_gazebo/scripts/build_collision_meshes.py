@@ -4,7 +4,7 @@
 Offline maintenance utility; numpy/scipy are needed only for regeneration.
 The active visual-scene transforms and COLLADA metre scale are baked into
 both outputs. MoveIt uses all source triangles. Gazebo uses enclosing convex
-arm hulls and PCA gripper boxes to keep ODE stable. Neither output changes
+hulls for the arm and gripper base, and PCA boxes for the other gripper links. Neither output changes
 the semantic allowed-collision matrix or adds a second motion check.
 """
 import argparse
@@ -81,8 +81,12 @@ def main():
         name = source.stem + '_exact.stl'
         write_binary_stl(output / 'collision_exact' / name, exact, source.name)
         points = [v for triangle in exact for v in triangle]
-        coarse, excess = enclosing_mesh(points, gripper=link.get('name').startswith('gripper'),
-                                       flat_base=link.get('name') == 'base')
+        link_name = link.get('name')
+        # The gripper base box can project well below the CAD surface when
+        # tilted. Keep a conservative convex hull without those box corners.
+        use_gripper_box = link_name.startswith('gripper') and link_name != 'gripper_base'
+        coarse, excess = enclosing_mesh(points, gripper=use_gripper_box,
+                                       flat_base=link_name == 'base')
         write_binary_stl(output / 'collision_gazebo' / name, coarse, source.name)
         print(f'{link.get("name")}: instances={instances}, exact={len(exact)}, '
               f'gazebo={len(coarse)}, enclosure_error={excess:.3e}', flush=True)
