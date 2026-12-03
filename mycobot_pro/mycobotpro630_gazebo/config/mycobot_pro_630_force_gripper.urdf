@@ -544,40 +544,4 @@
         <gravity>false</gravity>
     </gazebo>
     </xacro:if>
-    <!--Position-tracking digital twin. Gravity is disabled for uncalibrated inertial dynamics. MoveIt geometric collision checking and external Gazebo contacts remain active.-->
-    <!-- The real mirror follows measured poses. Conservative Gazebo envelopes
-         must not push the model away from those poses; MoveIt collision_exact
-         remains the collision safety check. Pure simulation keeps contacts. -->
-    <xacro:macro name="mirror_no_contacts" params="link">
-        <gazebo reference="${link}">
-            <collision>
-                <surface>
-                    <contact>
-                        <collide_bitmask>0</collide_bitmask>
-                    </contact>
-                </surface>
-            </collision>
-        </gazebo>
-    </xacro:macro>
-    <xacro:unless value="$(arg gazebo_contact_response)">
-        <xacro:mirror_no_contacts link="base" />
-        <xacro:mirror_no_contacts link="link1" />
-        <xacro:mirror_no_contacts link="link2" />
-        <xacro:mirror_no_contacts link="link3" />
-        <xacro:mirror_no_contacts link="link4" />
-        <xacro:mirror_no_contacts link="link5" />
-        <xacro:mirror_no_contacts link="link6" />
-        <xacro:if value="$(arg with_gripper)">
-            <xacro:mirror_no_contacts link="gripper_connection" />
-            <xacro:mirror_no_contacts link="gripper_base" />
-            <xacro:mirror_no_contacts link="gripper_cable_terminal" />
-            <xacro:mirror_no_contacts link="gripper_left1" />
-            <xacro:mirror_no_contacts link="gripper_left2" />
-            <xacro:mirror_no_contacts link="gripper_left3" />
-            <xacro:mirror_no_contacts link="gripper_right1" />
-            <xacro:mirror_no_contacts link="gripper_right2" />
-            <xacro:mirror_no_contacts link="gripper_right3" />
-        </xacro:if>
-    </xacro:unless>
-
 </robot>

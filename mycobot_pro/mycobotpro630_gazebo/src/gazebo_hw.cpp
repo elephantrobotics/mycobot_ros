@@ -114,7 +114,7 @@ public:
     std::string environment = "simulation";
     model_ = model;
     nh.param<std::string>("/pro630/environment", environment, "simulation");
-    allow_limited_tracking_ = (environment == "simulation");
+    allow_force_execute_ = (environment == "simulation");
     if (!urdf || !model_ || !nh.getParam("/pro630/initial_positions", initial))
     {
       ROS_ERROR("Pro630 Gazebo is missing its URDF or startup positions");
@@ -185,8 +185,7 @@ public:
       mimic.sim->SetPosition(0, mimic.leader->position * mimic.multiplier + mimic.offset, true);
       mimic.sim->SetVelocity(0, 0.0);
     }
-    if (allow_limited_tracking_)
-      configureNormalTracking();
+    configureNormalTracking();
     get_limited_srv_ = nh.advertiseService("/pro630/get_limited_tracking",
                                            &PositionRobotHWSim::getLimitedTrackingCb, this);
     set_limited_srv_ = nh.advertiseService("/pro630/set_limited_tracking",
@@ -196,15 +195,13 @@ public:
     return true;
   }
 
-  void readSim(ros::Time, ros::Duration period) override
+  void readSim(ros::Time, ros::Duration) override
   {
     for (auto& entry : joints_)
     {
       auto& joint = entry.second;
-      const double position = joint.sim->Position(0);
-      joint.velocity = allow_limited_tracking_ ? joint.sim->GetVelocity(0) :
-          (period.toSec() > 0.0 ? (position - joint.position) / period.toSec() : 0.0);
-      joint.position = position;
+      joint.position = joint.sim->Position(0);
+      joint.velocity = joint.sim->GetVelocity(0);
       joint.effort = joint.sim->GetForce(0);
     }
   }
@@ -219,7 +216,7 @@ public:
       hold_requested = hold_requested_;
     }
 
-    if (allow_limited_tracking_ && !checkSimulationFeedback())
+    if (!checkSimulationFeedback())
       return;
 
     if (desired_limited)
@@ -272,34 +269,15 @@ public:
       return;
     }
 
-    if (allow_limited_tracking_)
+    for (const auto& entry : joints_)
     {
-      for (const auto& entry : joints_)
-      {
-        const auto& joint = entry.second;
-        const double target = std::isfinite(joint.target) && !stopped_ ? joint.target : joint.position;
-        const double goal = std::max(joint.lower, std::min(joint.upper, target));
-        const double gain = joint.velocity_gain > 0.0 ? kNormalArmPositionGain : kNormalGripperPositionGain;
-        driveLimited(joint.sim, goal, gain, joint.effort_limit);
-      }
-      driveMimics(kNormalMimicPositionGain);
-      return;
-    }
-
-    for (auto& entry : joints_)
-    {
-      auto& joint = entry.second;
+      const auto& joint = entry.second;
       const double target = std::isfinite(joint.target) && !stopped_ ? joint.target : joint.position;
-      const double bounded = std::max(joint.lower, std::min(joint.upper, target));
-      joint.sim->SetPosition(0, bounded, true);
-      joint.sim->SetVelocity(0, 0.0);
+      const double goal = std::max(joint.lower, std::min(joint.upper, target));
+      const double gain = joint.velocity_gain > 0.0 ? kNormalArmPositionGain : kNormalGripperPositionGain;
+      driveLimited(joint.sim, goal, gain, joint.effort_limit);
     }
-    for (const auto& mimic : mimics_)
-    {
-      const double target = mimic.leader->sim->Position(0) * mimic.multiplier + mimic.offset;
-      mimic.sim->SetPosition(0, target, true);
-      mimic.sim->SetVelocity(0, 0.0);
-    }
+    driveMimics(kNormalMimicPositionGain);
   }
 
   void eStopActive(bool active) override { stopped_ = active; }
@@ -309,28 +287,28 @@ private:
   {
     std::lock_guard<std::mutex> lock(mode_mutex_);
     res.success = desired_limited_ || (active_mode_ != Mode::Normal);
-    res.message = res.success ? "limited" : "rigid";
+    res.message = res.success ? "limited" : "normal";
     return true;
   }
 
   bool setLimitedTrackingCb(std_srvs::SetBool::Request& req, std_srvs::SetBool::Response& res)
   {
-    if (req.data && !allow_limited_tracking_)
+    if (req.data && !allow_force_execute_)
     {
       res.success = false;
-      res.message = "Limited tracking is allowed only in simulation.";
+      res.message = "Force Execute is allowed only in simulation.";
       return true;
     }
     std::lock_guard<std::mutex> lock(mode_mutex_);
     desired_limited_ = req.data;
     // Enter limited mode holding the measured pose until the slider confirms
-    // the new controller trajectory. Never track the previous rigid command.
+    // the new controller trajectory instead of continuing the previous one.
     hold_requested_ = req.data;
     res.success = true;
     if (req.data)
       res.message = "limited";
     else
-      res.message = (active_mode_ == Mode::Normal) ? "rigid" : "switching";
+      res.message = (active_mode_ == Mode::Normal) ? "normal" : "switching";
     return true;
   }
 
@@ -645,7 +623,7 @@ private:
   bool desired_limited_ = false;
   bool hold_requested_ = false;
   bool holding_ = false;
-  bool allow_limited_tracking_ = true;
+  bool allow_force_execute_ = false;
   ros::Time ground_left_at_;
   ros::Time contact_free_since_;
   bool ground_seen_ = false;

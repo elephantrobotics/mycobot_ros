@@ -189,7 +189,7 @@ class Environment:
             '/use_sim_time': True,
             '/pro630/environment': self.mode,
             '/pro630/initial_positions': {name: float(data[name]) for name in joints(self.with_gripper)},
-            '/gazebo_spawn/robot_description': profile(self.root, self.with_gripper, gazebo=True, contact=not real),
+            '/gazebo_spawn/robot_description': profile(self.root, self.with_gripper, gazebo=True),
             **{f'/{key}': value for key, value in config.items()},
         })
         self.start(['rosrun', 'robot_state_publisher', 'robot_state_publisher', '__name:=robot_state_publisher'])
@@ -210,13 +210,12 @@ class Environment:
         request.timeout = 10.
         if not self.call(SwitchController, '/controller_manager/switch_controller', request, timeout=15.).ok:
             raise RuntimeError('Could not start Pro630 controllers as a group')
-        if real:
-            tolerance = rospy.get_param('~initial_pose_tolerance_rad', .01)
-            timeout = float(rospy.get_param('~initial_pose_timeout_sec', 20.))
-            verifier = self.start_node('verify_initial_pose.py', {
-                'expected_file': str(snapshot), 'with_gripper': self.with_gripper,
-                'tolerance_rad': tolerance, 'timeout_sec': timeout}, persistent=False)
-            self.complete(verifier, 'Gazebo initial pose verification', timeout + 5.)
+        tolerance = rospy.get_param('~initial_pose_tolerance_rad', .01)
+        timeout = float(rospy.get_param('~initial_pose_timeout_sec', 20.))
+        verifier = self.start_node('verify_initial_pose.py', {
+            'expected_file': str(snapshot), 'with_gripper': self.with_gripper,
+            'tolerance_rad': tolerance, 'timeout_sec': timeout}, persistent=False)
+        self.complete(verifier, 'Gazebo initial pose verification', timeout + 5.)
         self.set_params(move_group_params(self.root, self.with_gripper))
         self.start(['roslaunch', PACKAGE, '_move_group.launch', f'environment:={self.mode}'])
         self.start_node('pro630_collision_scene.py')

@@ -495,15 +495,15 @@ class SliderControl(CollisionCheck, Node):
                         self._publish_status("Cancelled before execution.")
                         return
                     self._set_limited_tracking(False)
-                # Stay on the measured pose until rigid tracking is quiescent,
+                # Stay on the measured pose until normal tracking resumes,
                 # then let the validated trajectory start from that pose.
-                rigid_deadline = time.monotonic() + 15.0
+                normal_deadline = time.monotonic() + 15.0
                 while self._get_limited_tracking():
                     if self._stop_event.wait(0.02) or self._stop_requested:
                         self._publish_status("Cancelled before execution.")
                         return
-                    if time.monotonic() >= rigid_deadline:
-                        raise RuntimeError("Gazebo did not return to rigid tracking.")
+                    if time.monotonic() >= normal_deadline:
+                        raise RuntimeError("Gazebo did not return to normal tracking.")
                 if self._stop_event.wait(0.05) or self._stop_requested:
                     self._publish_status("Cancelled before execution.")
                     return

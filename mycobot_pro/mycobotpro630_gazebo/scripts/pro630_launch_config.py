@@ -7,12 +7,11 @@ from pro630_configuration import joints, project_semantic
 PACKAGE = "mycobotpro630_gazebo"
 
 
-def profile(package_path, with_gripper, gazebo=False, contact=True):
+def profile(package_path, with_gripper, gazebo=False):
     options = {
         'with_gripper': str(with_gripper).lower(),
         'collision_mesh_dir': 'collision_gazebo' if gazebo else 'collision_exact',
         'gazebo_control': str(gazebo).lower(),
-        'gazebo_contact_response': str(contact).lower(),
     }
     return xacro.process_file(str(package_path / 'config/firefighter.urdf.xacro'),
                               mappings=options).toxml()

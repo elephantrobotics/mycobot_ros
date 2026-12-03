@@ -1,7 +1,6 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="firefighter">
   <xacro:arg name="with_gripper" default="true"/>
-  <xacro:arg name="gazebo_contact_response" default="true"/>
   <xacro:arg name="collision_mesh_dir" default="collision_exact"/>
   <xacro:arg name="gazebo_control" default="false"/>
   <xacro:include filename="mycobot_pro_630_force_gripper.urdf"/>
