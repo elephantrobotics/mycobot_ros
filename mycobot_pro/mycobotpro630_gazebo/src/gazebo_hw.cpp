@@ -23,10 +23,13 @@ constexpr double kArmPositionGain = 35.0;  // Position error (rad) to effort (N 
 constexpr double kGripperPositionGain = 14.0;
 constexpr double kMimicPositionGain = 6.0;
 constexpr double kGripperDamping = 0.025;
+constexpr double kNormalArmPositionGain = 100.0;
+constexpr double kNormalGripperPositionGain = 30.0;
+constexpr double kNormalMimicPositionGain = 20.0;
+constexpr double kSimulationFaultTolerance = 0.025;
 constexpr double kUrdfArmDamping = 1.0;
 constexpr double kGroundDampingHoldSec = 0.2;
 constexpr double kGroundClearDelaySec = 0.1;
-constexpr double kRigidSwitchSlewRate = 0.5;  // rad/s ramp when handing back to rigid tracking.
 constexpr double kSettleDampingScale = 4.0;    // Extra damping while a STOP hold sheds contact force.
 constexpr unsigned int kGroundCategoryBit = 0x1u;
 const std::map<std::string, double> kSimulationEffortLimits = {
@@ -76,9 +79,8 @@ class PositionRobotHWSim : public gazebo_ros_control::RobotHWSim
 {
   enum class Mode
   {
-    Rigid,
-    Limited,
-    RigidRamp
+    Normal,
+    Limited
   };
 
   struct Joint
@@ -91,10 +93,7 @@ class PositionRobotHWSim : public gazebo_ros_control::RobotHWSim
     double position_gain = kArmPositionGain;
     double velocity_gain = 0.0;
     double urdf_damping = kUrdfArmDamping;
-    double orig_stop_cfm = 0.0;
-    double orig_stop_erp = 0.0;
     double applied_damping = -1.0;
-    double switch_offset = 0.0;
     double hold_position = 0.0;
   };
   struct Mimic
@@ -104,10 +103,6 @@ class PositionRobotHWSim : public gazebo_ros_control::RobotHWSim
     Joint* leader;
     double multiplier, offset;
     double lower = 0.0, upper = 0.0;
-    double urdf_damping = kUrdfArmDamping;
-    double orig_stop_cfm = 0.0;
-    double orig_stop_erp = 0.0;
-    double switch_offset = 0.0;
   };
 
 public:
@@ -150,8 +145,6 @@ public:
       if (name == "gripper_controller")
         joint.position_gain = kGripperPositionGain;
       joint.urdf_damping = joint.sim->GetDamping(0);
-      joint.orig_stop_cfm = joint.sim->GetParam("stop_cfm", 0);
-      joint.orig_stop_erp = joint.sim->GetParam("stop_erp", 0);
       if (seed->second < joint.lower || seed->second > joint.upper)
         return false;
       joint.position = joint.target = seed->second;
@@ -173,8 +166,7 @@ public:
       }
       Mimic item{sim, dynamic_cast<gazebo::physics::ODEJoint*>(sim.get()),
                  &leader->second, mimic->multiplier, mimic->offset,
-                 sim->LowerLimit(0), sim->UpperLimit(0),
-                 sim->GetDamping(0), sim->GetParam("stop_cfm", 0), sim->GetParam("stop_erp", 0), 0.0};
+                 sim->LowerLimit(0), sim->UpperLimit(0)};
       mimics_.push_back(item);
     }
     if (joints_.size() != 6 && joints_.size() != 7)
@@ -193,6 +185,8 @@ public:
       mimic.sim->SetPosition(0, mimic.leader->position * mimic.multiplier + mimic.offset, true);
       mimic.sim->SetVelocity(0, 0.0);
     }
+    if (allow_limited_tracking_)
+      configureNormalTracking();
     get_limited_srv_ = nh.advertiseService("/pro630/get_limited_tracking",
                                            &PositionRobotHWSim::getLimitedTrackingCb, this);
     set_limited_srv_ = nh.advertiseService("/pro630/set_limited_tracking",
@@ -208,7 +202,8 @@ public:
     {
       auto& joint = entry.second;
       const double position = joint.sim->Position(0);
-      joint.velocity = period.toSec() > 0.0 ? (position - joint.position) / period.toSec() : 0.0;
+      joint.velocity = allow_limited_tracking_ ? joint.sim->GetVelocity(0) :
+          (period.toSec() > 0.0 ? (position - joint.position) / period.toSec() : 0.0);
       joint.position = position;
       joint.effort = joint.sim->GetForce(0);
     }
@@ -224,11 +219,8 @@ public:
       hold_requested = hold_requested_;
     }
 
-    double dt = 0.0;
-    if (has_last_write_time_)
-      dt = std::max(0.0, std::min(0.05, (time - last_write_time_).toSec()));
-    last_write_time_ = time;
-    has_last_write_time_ = true;
+    if (allow_limited_tracking_ && !checkSimulationFeedback())
+      return;
 
     if (desired_limited)
     {
@@ -237,8 +229,8 @@ public:
     }
     else if (active_mode_ == Mode::Limited)
     {
-      if (readyForRigidSwitch(time))
-        enterRigidRamp();
+      if (readyForNormalTracking(time))
+        configureNormalTracking();
     }
 
     if (active_mode_ == Mode::Limited)
@@ -276,86 +268,21 @@ public:
         }
         driveLimited(joint.sim, goal, joint.position_gain, joint.effort_limit);
       }
-      for (const auto& mimic : mimics_)
-      {
-        const double target = mimic.leader->sim->Position(0) * mimic.multiplier + mimic.offset;
-        driveLimited(mimic.sim, target, kMimicPositionGain, kMimicEffortLimit);
-      }
+      driveMimics(kMimicPositionGain);
       return;
     }
 
-    if (active_mode_ == Mode::RigidRamp)
+    if (allow_limited_tracking_)
     {
-      bool any_offset = false;
-      const double step = kRigidSwitchSlewRate * dt;
-      for (auto& entry : joints_)
+      for (const auto& entry : joints_)
       {
-        auto& joint = entry.second;
+        const auto& joint = entry.second;
         const double target = std::isfinite(joint.target) && !stopped_ ? joint.target : joint.position;
-        const double bounded = std::max(joint.lower, std::min(joint.upper, target));
-        if (joint.switch_offset != 0.0)
-        {
-          if (step > 0.0 && std::abs(joint.switch_offset) <= step)
-            joint.switch_offset = 0.0;
-          else
-          {
-            if (step > 0.0)
-              joint.switch_offset -= std::copysign(step, joint.switch_offset);
-            if (joint.switch_offset != 0.0)
-              any_offset = true;
-          }
-        }
-        const double command = std::max(joint.lower, std::min(joint.upper, bounded + joint.switch_offset));
-        joint.sim->SetPosition(0, command, false);
-        joint.sim->SetVelocity(0, 0.0);
+        const double goal = std::max(joint.lower, std::min(joint.upper, target));
+        const double gain = joint.velocity_gain > 0.0 ? kNormalArmPositionGain : kNormalGripperPositionGain;
+        driveLimited(joint.sim, goal, gain, joint.effort_limit);
       }
-      for (auto& mimic : mimics_)
-      {
-        if (mimic.switch_offset != 0.0)
-        {
-          if (step > 0.0 && std::abs(mimic.switch_offset) <= step)
-            mimic.switch_offset = 0.0;
-          else
-          {
-            if (step > 0.0)
-              mimic.switch_offset -= std::copysign(step, mimic.switch_offset);
-            if (mimic.switch_offset != 0.0)
-              any_offset = true;
-          }
-        }
-        const double target = mimic.leader->sim->Position(0) * mimic.multiplier + mimic.offset;
-        const double command = std::max(mimic.lower, std::min(mimic.upper, target + mimic.switch_offset));
-        mimic.sim->SetPosition(0, command, false);
-        mimic.sim->SetVelocity(0, 0.0);
-      }
-      if (!any_offset)
-      {
-        // The ramp has reached the measured pose. Drop the velocity left by
-        // limited tracking before the first rigid position update.
-        if (model_)
-        {
-          for (const auto& link : model_->GetLinks())
-          {
-            if (link)
-              link->ResetPhysicsStates();
-          }
-        }
-        for (auto& entry : joints_)
-        {
-          auto& joint = entry.second;
-          const double damping =
-              joint.velocity_gain > 0.0 ? joint.urdf_damping : kGripperDamping;
-          joint.sim->SetDamping(0, damping);
-          joint.sim->SetVelocity(0, 0.0);
-        }
-        for (auto& mimic : mimics_)
-        {
-          mimic.sim->SetDamping(0, kGripperDamping);
-          mimic.sim->SetVelocity(0, 0.0);
-        }
-        active_mode_ = Mode::Rigid;
-        ROS_INFO("Pro630 switched back to rigid position tracking");
-      }
+      driveMimics(kNormalMimicPositionGain);
       return;
     }
 
@@ -381,7 +308,7 @@ private:
   bool getLimitedTrackingCb(std_srvs::Trigger::Request&, std_srvs::Trigger::Response& res)
   {
     std::lock_guard<std::mutex> lock(mode_mutex_);
-    res.success = desired_limited_ || (active_mode_ != Mode::Rigid);
+    res.success = desired_limited_ || (active_mode_ != Mode::Normal);
     res.message = res.success ? "limited" : "rigid";
     return true;
   }
@@ -403,14 +330,14 @@ private:
     if (req.data)
       res.message = "limited";
     else
-      res.message = (active_mode_ == Mode::Rigid) ? "rigid" : "switching";
+      res.message = (active_mode_ == Mode::Normal) ? "rigid" : "switching";
     return true;
   }
 
   bool setLimitedHoldCb(std_srvs::SetBool::Request& req, std_srvs::SetBool::Response& res)
   {
     std::lock_guard<std::mutex> lock(mode_mutex_);
-    if (req.data && !desired_limited_ && active_mode_ == Mode::Rigid)
+    if (req.data && !desired_limited_ && active_mode_ == Mode::Normal)
     {
       res.success = false;
       res.message = "STOP hold is available only during limited tracking.";
@@ -442,7 +369,6 @@ private:
     for (auto& entry : joints_)
     {
       auto& joint = entry.second;
-      joint.switch_offset = 0.0;
       const double initial_damping =
           joint.velocity_gain > 0.0 ? joint.velocity_gain : kGripperDamping;
       joint.sim->SetDamping(0, initial_damping);
@@ -453,7 +379,6 @@ private:
     }
     for (auto& mimic : mimics_)
     {
-      mimic.switch_offset = 0.0;
       mimic.sim->SetDamping(0, kGripperDamping);
       if (mimic.ode)
         mimic.ode->UseImplicitSpringDamper(true);
@@ -483,9 +408,9 @@ private:
     ROS_INFO("Pro630 holding the current pose after STOP");
   }
 
-  bool readyForRigidSwitch(const ros::Time& time)
+  bool readyForNormalTracking(const ros::Time& time)
   {
-    // Stay limited for the whole time a moving link is still inside the floor.
+    // Restore ground contacts only after the moving links clear the floor.
     // A short clear delay is only the gap after the geometry has come back out.
     if (movingLinkBelowGround() || hasMovingLinkGroundContact())
     {
@@ -501,55 +426,66 @@ private:
     return (time - contact_free_since_).toSec() >= kGroundClearDelaySec;
   }
 
-  void enterRigidRamp()
+  void configureNormalTracking()
   {
     restoreGroundCollision();
-    if (model_)
-    {
-      for (const auto& link : model_->GetLinks())
-      {
-        if (link)
-          link->ResetPhysicsStates();
-      }
-    }
     for (auto& entry : joints_)
     {
       auto& joint = entry.second;
+      const double damping = joint.velocity_gain > 0.0 ? joint.velocity_gain : kGripperDamping;
       if (joint.ode)
-        joint.ode->UseImplicitSpringDamper(false);
-      // The gripper's URDF damping is far above its inertia. Keep the limited
-      // damping so the rigid handoff cannot blow the gripper links apart.
-      joint.sim->SetDamping(0, joint.velocity_gain > 0.0 ? joint.urdf_damping : kGripperDamping);
-      joint.sim->SetLowerLimit(0, joint.lower);
-      joint.sim->SetUpperLimit(0, joint.upper);
-      joint.sim->SetParam("stop_cfm", 0, joint.orig_stop_cfm);
-      joint.sim->SetParam("stop_erp", 0, joint.orig_stop_erp);
-      joint.sim->SetVelocity(0, 0.0);
-      joint.applied_damping = -1.0;
-      const double target = std::isfinite(joint.target) && !stopped_ ? joint.target : joint.position;
-      const double bounded = std::max(joint.lower, std::min(joint.upper, target));
-      const double live_pos = joint.sim->Position(0);
-      joint.switch_offset = std::isfinite(live_pos) ? (live_pos - bounded) : 0.0;
+        joint.ode->UseImplicitSpringDamper(true);
+      joint.sim->SetDamping(0, damping);
+      joint.applied_damping = damping;
     }
-    for (auto& mimic : mimics_)
+    for (const auto& mimic : mimics_)
     {
       if (mimic.ode)
-        mimic.ode->UseImplicitSpringDamper(false);
+        mimic.ode->UseImplicitSpringDamper(true);
       mimic.sim->SetDamping(0, kGripperDamping);
-      mimic.sim->SetLowerLimit(0, mimic.lower);
-      mimic.sim->SetUpperLimit(0, mimic.upper);
-      mimic.sim->SetParam("stop_cfm", 0, mimic.orig_stop_cfm);
-      mimic.sim->SetParam("stop_erp", 0, mimic.orig_stop_erp);
-      mimic.sim->SetVelocity(0, 0.0);
-      const double leader_pos = mimic.leader->sim->Position(0);
-      const double target = leader_pos * mimic.multiplier + mimic.offset;
-      const double live_pos = mimic.sim->Position(0);
-      mimic.switch_offset = (std::isfinite(live_pos) && std::isfinite(target)) ? (live_pos - target) : 0.0;
     }
-    ground_seen_ = false;
-    ground_touching_ = false;
-    contact_free_since_valid_ = false;
-    active_mode_ = Mode::RigidRamp;
+    holding_ = ground_seen_ = ground_touching_ = contact_free_since_valid_ = false;
+    active_mode_ = Mode::Normal;
+  }
+
+  bool checkSimulationFeedback()
+  {
+    if (!simulation_fault_)
+    {
+      for (const auto& entry : joints_)
+      {
+        const auto& joint = entry.second;
+        if (!std::isfinite(joint.position) || !std::isfinite(joint.velocity) ||
+            joint.position < joint.lower - kSimulationFaultTolerance ||
+            joint.position > joint.upper + kSimulationFaultTolerance)
+        {
+          simulation_fault_ = true;
+          ROS_ERROR_STREAM("Pro630 simulation joint feedback invalid: " << entry.first
+                           << " position=" << joint.position << " velocity=" << joint.velocity
+                           << ". Simulation joint drives disabled until restart.");
+          break;
+        }
+      }
+    }
+    if (!simulation_fault_)
+      return true;
+    for (const auto& entry : joints_)
+      entry.second.sim->SetForce(0, 0.0);
+    for (const auto& mimic : mimics_)
+      mimic.sim->SetForce(0, 0.0);
+    return false;
+  }
+
+  void driveMimics(double gain)
+  {
+    for (const auto& mimic : mimics_)
+    {
+      const auto& leader = *mimic.leader;
+      const double position = std::max(leader.lower, std::min(leader.upper, leader.position));
+      const double target = position * mimic.multiplier + mimic.offset;
+      const double goal = std::max(mimic.lower, std::min(mimic.upper, target));
+      driveLimited(mimic.sim, goal, gain, kMimicEffortLimit);
+    }
   }
 
   bool hasMovingLinkGroundContact() const
@@ -705,21 +641,20 @@ private:
   ros::ServiceServer set_limited_srv_;
   ros::ServiceServer set_hold_srv_;
   std::mutex mode_mutex_;
-  std::atomic<Mode> active_mode_{Mode::Rigid};
+  std::atomic<Mode> active_mode_{Mode::Normal};
   bool desired_limited_ = false;
   bool hold_requested_ = false;
   bool holding_ = false;
   bool allow_limited_tracking_ = true;
   ros::Time ground_left_at_;
   ros::Time contact_free_since_;
-  ros::Time last_write_time_;
   bool ground_seen_ = false;
   bool ground_touching_ = false;
   bool ground_filters_saved_ = false;
   std::vector<CollisionFilter> saved_collision_filters_;
   bool contact_free_since_valid_ = false;
-  bool has_last_write_time_ = false;
   bool stopped_ = false;
+  bool simulation_fault_ = false;
 };
 }  // namespace pro630_gazebo
 
