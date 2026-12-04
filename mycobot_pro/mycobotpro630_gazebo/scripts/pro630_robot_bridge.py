@@ -20,10 +20,10 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from mycobotpro630_gazebo.srv import Pro630Rpc
 
 from pro630_sdk_adapter import PositionLimitExceeded, Pro630Client
-from pro630_session_support import LIMITS_DEG, read_initial_snapshot
+from pro630_session_support import read_initial_snapshot
 from pro630_broker_support import FeatureLease, KEYBOARD_MOTION_METHODS
 from pro630_real_mirror import RealPoseBuffer
-from pro630_configuration import configure_node
+from pro630_configuration import FEEDBACK_LIMITS_DEG, configure_node
 from pro630_control_logging import (
     ControlLog, POSITION_LIMIT_MESSAGE, POSITION_LIMIT_SHUTDOWN_S, POSITION_LIMIT_TOPIC, emit_log,
 )
@@ -163,11 +163,10 @@ class RobotBridge(Node):
                 with self.hardware_lock:
                     value = self.sdk.get_angles()
                     stamp = self.sdk.sample_time('arm')
-                    self.stamps['arm'] = stamp
                     valid = (isinstance(value, (list, tuple)) and len(value) == 6
                              and all(not isinstance(v, bool) and isinstance(v, (int, float))
                                      and math.isfinite(v) and lo <= v <= hi
-                                     for v, (lo, hi) in zip(value, LIMITS_DEG)))
+                                     for v, (lo, hi) in zip(value, FEEDBACK_LIMITS_DEG)))
                     if valid and stamp is not None:
                         self.stamps['arm'] = stamp
                         pose = [math.radians(v) for v in value] + ([self.gripper] if self.with_gripper else [])

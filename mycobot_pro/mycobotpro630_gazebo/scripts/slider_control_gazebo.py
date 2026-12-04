@@ -36,7 +36,7 @@ from pro630_collision_check import (
 from pro630_model import (DEFAULT_PRO630_IP, DEFAULT_PRO630_PORT,
                          ARM_JOINT_SDK_SPEED_MAX, ARM_FULL_SPEED_RAD_S)
 
-from pro630_configuration import ARM_JOINTS, GRIPPER_JOINT, JOINT_LIMITS_RAD, joints, configure_node
+from pro630_configuration import ARM_JOINTS, GRIPPER_JOINT, FEEDBACK_LIMITS_DEG, joints, configure_node
 COMMAND_JOINTS = joints(True)
 # Match Pro450 slider timing in both modes; these are feature speed limits.
 MAX_VELOCITY_RAD_S = (1.0,) * 7
@@ -189,7 +189,7 @@ class SliderControl(CollisionCheck, Node):
         if self.mode == 2:
             self._initialize_pro630()
             self._pose_reader = RealPoseReader(
-                self.mc, self.joint_limits, report=self.get_logger().debug, with_gripper=self.with_gripper)
+                self.mc, self.feedback_limits, report=self.get_logger().debug, with_gripper=self.with_gripper)
             if self.with_gripper:
                 self._pose_reader.seed_gripper(self._startup_pose[6])
             stamp = self.mc.sample_time('arm')
@@ -329,14 +329,12 @@ class SliderControl(CollisionCheck, Node):
         if not isinstance(angles, (list, tuple)) or len(angles) != len(ARM_JOINTS):
             raise RuntimeError(f"invalid joint angle response: {angles!r}")
         result = []
-        for name, raw_value, limits in zip(ARM_JOINTS, angles, JOINT_LIMITS_RAD):
+        for name, raw_value, (lower_deg, upper_deg) in zip(ARM_JOINTS, angles, FEEDBACK_LIMITS_DEG):
             if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
                 raise RuntimeError(f"invalid {name} angle: {raw_value!r}")
             value = float(raw_value)
             if not math.isfinite(value):
                 raise RuntimeError(f"invalid {name} angle: {raw_value!r}")
-            lower_deg = math.degrees(limits[0])
-            upper_deg = math.degrees(limits[1])
             if not lower_deg <= value <= upper_deg:
                 raise RuntimeError(
                     f"{name}={value:.4f} deg is outside [{lower_deg}, {upper_deg}]"

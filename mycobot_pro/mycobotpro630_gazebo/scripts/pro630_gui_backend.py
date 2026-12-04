@@ -61,7 +61,7 @@ class GuiBackend(CollisionCheck, Node):
             GetStateValidity, '/check_state_validity', persistent=True)
         self.collision_depth_tolerance_m = DEFAULT_COLLISION_DEPTH_TOLERANCE_M
         self._joint_pose_reader = RealPoseReader(
-            self.mc, self.joint_limits, with_gripper=self.with_gripper,
+            self.mc, self.feedback_limits, with_gripper=self.with_gripper,
             report=self.get_logger().debug)
         self.feedback_pub = self.create_publisher(String, '/pro630/gui/feedback', 1)
         self.create_subscription(String, '/pro630/gui/command', self.command, 10)

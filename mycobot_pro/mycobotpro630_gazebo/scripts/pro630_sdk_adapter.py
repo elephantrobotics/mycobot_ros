@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from pro630_broker_support import KeyboardStopBarrier, KeyboardCommandCancelled
 from pro630_model import (ARM_CARTESIAN_SDK_SPEED_MAX, ARM_JOINT_SDK_SPEED_MAX, DEFAULT_PRO630_IP,
                          DEFAULT_PRO630_PORT, GRIPPER_ID,
-                         HARDWARE_OFFSETS_DEG, LIMITS_DEG)
+                         HARDWARE_OFFSETS_DEG, LIMITS_DEG, FEEDBACK_LIMITS_DEG)
 try:
     from pymycobot import ElephantRobot as _VendorClient
 except ImportError:
@@ -369,7 +369,7 @@ class Pro630Client(_VendorClient):
             if len(raw) != 6 or not all(math.isfinite(v) for v in raw):
                 raise RuntimeError(f'Invalid Pro630 angle response: {reply!r}')
             values = [v + offset for v, offset in zip(raw, HARDWARE_OFFSETS_DEG)]
-            if any(not lo <= v <= hi for v, (lo, hi) in zip(values, LIMITS_DEG)):
+            if any(not lo <= v <= hi for v, (lo, hi) in zip(values, FEEDBACK_LIMITS_DEG)):
                 raise PositionLimitExceeded('Pro630 arm feedback violates model joint limits')
             self._stamps['arm'] = self._received
             return values

@@ -6,7 +6,7 @@ import subprocess
 import threading
 import time
 
-from pro630_configuration import ARM_JOINTS, LIMITS_DEG, joints, require_flag, collision_policy
+from pro630_configuration import ARM_JOINTS, FEEDBACK_LIMITS_DEG, joints, require_flag, collision_policy
 JOINTS = joints(True)
 
 
@@ -60,7 +60,7 @@ def read_initial_snapshot(sdk, clock=time.monotonic, sleep=time.sleep, with_grip
             raise RuntimeError('Incomplete initial joint feedback')
         if any(isinstance(v, bool) or not isinstance(v, (int, float)) or
                not math.isfinite(v) or not lo <= v <= hi
-               for v, (lo, hi) in zip(angles, LIMITS_DEG)):
+               for v, (lo, hi) in zip(angles, FEEDBACK_LIMITS_DEG)):
             raise RuntimeError('Invalid initial joint feedback')
         samples.append(list(angles))
         if index < 4:
@@ -76,7 +76,7 @@ def read_initial_snapshot(sdk, clock=time.monotonic, sleep=time.sleep, with_grip
     if (not isinstance(final, (list, tuple)) or len(final) != 6 or
             any(not isinstance(v, (int, float)) or isinstance(v, bool)
                 or not math.isfinite(v) or not lo <= v <= hi or abs(v - old) > 0.2
-                for v, old, (lo, hi) in zip(final, samples[-1], LIMITS_DEG))):
+                for v, old, (lo, hi) in zip(final, samples[-1], FEEDBACK_LIMITS_DEG))):
         raise RuntimeError('Pro630 pose changed during the initial snapshot')
     return [math.radians(v) for v in final] + ([gripper / 100.0] if with_gripper else [])
 

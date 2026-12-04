@@ -15,6 +15,12 @@ HARDWARE_JOINT_LIMITS_DEG = ((-180., 180.), (-270., 90.), (-150., 150.),
 LIMITS_DEG = [(lo + offset, hi + offset)
               for (lo, hi), offset in zip(HARDWARE_JOINT_LIMITS_DEG, HARDWARE_OFFSETS_DEG)]
 JOINT_LIMITS_RAD = [(math.radians(lo), math.radians(hi)) for lo, hi in LIMITS_DEG] + [(0.0, 1.0)]
+# Feedback and the robot model include encoder overshoot at either soft limit.
+JOINT_FEEDBACK_MARGIN_DEG = 0.1
+FEEDBACK_LIMITS_DEG = [(lo - JOINT_FEEDBACK_MARGIN_DEG + offset,
+                        hi + JOINT_FEEDBACK_MARGIN_DEG + offset)
+                       for (lo, hi), offset in zip(HARDWARE_JOINT_LIMITS_DEG, HARDWARE_OFFSETS_DEG)]
+FEEDBACK_LIMITS_RAD = [(math.radians(lo), math.radians(hi)) for lo, hi in FEEDBACK_LIMITS_DEG] + JOINT_LIMITS_RAD[6:]
 MAX_VELOCITY_RAD_S = [3.14] * 6 + [1.0]
 # Default Home offsets are relative to the URDF/model zero pose.
 HOME_MODEL_ANGLES_DEG = (0., 10., 123., -45., -90., 0.)

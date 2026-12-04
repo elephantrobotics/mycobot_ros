@@ -4,7 +4,7 @@ from contextlib import nullcontext
 import math
 import threading
 import time
-from pro630_configuration import LIMITS_DEG
+from pro630_configuration import FEEDBACK_LIMITS_DEG, LIMITS_DEG
 from pro630_model import HOME_MODEL_ANGLES_DEG, HARDWARE_OFFSETS_DEG, ARM_JOINT_SDK_SPEED_MAX, ARM_CARTESIAN_SDK_SPEED_MAX, KEYBOARD_ARM_FEEDBACK_MAX_AGE_S
 from pro630_broker_support import KeyboardCommandCancelled, PublicArmFeedbackUnavailable
 
@@ -304,7 +304,7 @@ class CartesianKeyboardTransport:
     def _angles(values):
         if (not isinstance(values, (list, tuple)) or len(values) != 6 or
                 any(type(v) not in (int, float) or not math.isfinite(v) or not lo <= v <= hi
-                    for v, (lo, hi) in zip(values, LIMITS_DEG))):
+                    for v, (lo, hi) in zip(values, FEEDBACK_LIMITS_DEG))):
             raise RuntimeError('Fresh six-axis joint feedback unavailable')
         return tuple(float(v) for v in values)
 
@@ -314,7 +314,10 @@ class CartesianKeyboardTransport:
                 return
             epoch = self.epoch
         try:
-            target = self._angles(self.sdk.get_angles())
+            measured = self._angles(self.sdk.get_angles())
+            # A saved Home must remain a valid SDK command target.
+            target = tuple(min(hi, max(lo, value))
+                           for value, (lo, hi) in zip(measured, LIMITS_DEG))
             with self.lock:
                 if epoch == self.epoch and self.save_home_requested and not self.shutdown.is_set():
                     self.home_pose = target

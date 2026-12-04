@@ -93,7 +93,7 @@ class Pro630PoseGate(Node):
         if not all(math.isfinite(value) for value in positions):
             self.get_logger().warning("Ignoring non-finite Pro630 pose snapshot.")
             return
-        for name, value, limits in zip(self.command_joints, positions, self.joint_limits):
+        for name, value, limits in zip(self.command_joints, positions, self.feedback_limits):
             if not limits[0] <= value <= limits[1]:
                 self.get_logger().warning(
                     f"Ignoring snapshot: {name}={value:.6f} rad is outside limits."
@@ -146,7 +146,7 @@ class Pro630PoseGate(Node):
         os.makedirs(output_dir, exist_ok=True)
         lines = ["initial_positions:"]
         for name, value in zip(self.command_joints, positions):
-            lines.append(f"  {name}: {value:.12f}")
+            lines.append(f"  {name}: {value!r}")
         payload = "\n".join(lines) + "\n"
 
         fd, temporary_path = tempfile.mkstemp(

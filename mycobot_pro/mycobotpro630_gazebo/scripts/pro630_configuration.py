@@ -1,7 +1,8 @@
 """One installation profile shared by model generation and control processes."""
 import xml.etree.ElementTree as ET
 
-from pro630_model import ARM_JOINTS, GRIPPER_JOINT, LIMITS_DEG, JOINT_LIMITS_RAD
+from pro630_model import (ARM_JOINTS, GRIPPER_JOINT, LIMITS_DEG, JOINT_LIMITS_RAD,
+                          FEEDBACK_LIMITS_DEG, FEEDBACK_LIMITS_RAD)
 
 
 def require_flag(value):
@@ -47,6 +48,7 @@ def configure_node(node):
     node.allow_collision = collision_policy(node.get_parameter('allow_collision').value)
     node.command_joints = joints(node.with_gripper)
     node.joint_limits = JOINT_LIMITS_RAD[:len(node.command_joints)]
+    node.feedback_limits = FEEDBACK_LIMITS_RAD[:len(node.command_joints)]
 
 
 def project_semantic(text, with_gripper):
