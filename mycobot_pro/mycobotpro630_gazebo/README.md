@@ -13,7 +13,7 @@ pip install pymycobot --user
 ```bash
 mkdir -p ~/catkin_ws/src
 cd ~/catkin_ws/src
-git clone --branch gazebo https://github.com/elephantrobotics/mycobot_ros.git
+git clone --branch noetic https://github.com/elephantrobotics/mycobot_ros.git
 ```
 
 编译并加载 ROS 1 环境：

@@ -167,15 +167,14 @@ def hold_release_action(still_down):
 class X11KeyState:
     """Read the live X11 keymap. Auto-repeat does not clear a held key."""
 
-    def __init__(self):
+    def __init__(self, enabled):
         self._lib = None
         self._display = None
-        self._failed = False
+        self._failed = not enabled
 
-    def down(self, keycode):
+    def snapshot(self):
         import ctypes
-        keycode = int(keycode or 0)
-        if keycode <= 0 or keycode >= 256 or self._failed:
+        if self._failed:
             return None
         if self._lib is None:
             try:
@@ -192,6 +191,12 @@ class X11KeyState:
                 return None
         keys = (ctypes.c_ubyte * 32)()
         self._lib.XQueryKeymap(self._display, keys)
+        return keys
+
+    @staticmethod
+    def down(keys, keycode):
+        if keys is None or not 0 < keycode < 256:
+            return None
         return bool(keys[keycode // 8] & (1 << (keycode % 8)))
 
 
@@ -200,7 +205,7 @@ class CartesianHoldWindow:
 
     def __init__(self, node):
         from python_qt_binding.QtCore import Qt, QTimer
-        from python_qt_binding.QtWidgets import QLabel, QVBoxLayout, QHBoxLayout, QGroupBox, QWidget
+        from python_qt_binding.QtWidgets import QApplication, QLabel, QVBoxLayout, QHBoxLayout, QGroupBox, QWidget
         from python_qt_binding.QtGui import QFontDatabase
 
         class Window(QWidget):
@@ -229,11 +234,10 @@ class CartesianHoldWindow:
         self.log = ControlLog(node.get_logger())
         self.Qt = Qt
         self.closing = False
-        self.pressed_code = None
-        self.pressed_scan = 0
+        self.pressed_key = None
         self.displayed_keys = {}
         self._observed_waiting_generation = 0
-        self.key_state = X11KeyState()
+        self.key_state = X11KeyState(QApplication.platformName() == "xcb")
         self.window = Window(self)
         self.window.setWindowTitle("Mycobot Pro630 Keyboard Control")
         self.window.setFocusPolicy(Qt.StrongFocus)
@@ -312,8 +316,7 @@ class CartesianHoldWindow:
 
     def release(self, clear_keys=True, source='control reset'):
         self.release_timer.stop()
-        self.pressed_code = None
-        self.pressed_scan = 0
+        self.pressed_key = None
         if clear_keys:
             for key in self.displayed_keys.values():
                 self.log.event(f"Key {key} cleared ({source}; synthetic release).")
@@ -323,11 +326,40 @@ class CartesianHoldWindow:
 
     def _release_if_key_up(self):
         """Debounce fallback only. A key that is still down keeps moving."""
-        if hold_release_action(self.key_state.down(self.pressed_scan)) == "ignore":
-            self.release_timer.stop()
-            return
+        if self.pressed_key is not None:
+            action = hold_release_action(self.key_state.down(self.key_state.snapshot(), self.pressed_key[0]))
+            if action != "ignore":
+                self._stop_released_key()
+
+    @staticmethod
+    def _key_id(event):
+        # Modifier changes can change event.key() for the same physical key.
+        scan = int(event.nativeScanCode() or 0)
+        return (scan, 0) if scan else (0, event.key())
+
+    def _forget_key(self, key_id):
+        label = self.displayed_keys.pop(key_id, None)
+        if label is not None:
+            self.log.event(f"Key {label} released.")
+
+    def _stop_released_key(self):
+        self._forget_key(self.pressed_key)
         self.release(clear_keys=False)
         self._set_status("Key released: stop requested.")
+
+    def _reconcile_keys(self):
+        if not self.displayed_keys and self.pressed_key is None:
+            return
+        keys = self.key_state.snapshot()
+        if keys is None:
+            return
+        # A rapid re-press can mask a release in X11's live keymap. Clear
+        # missed releases once the physical key is actually up.
+        for key_id in tuple(self.displayed_keys):
+            if self.key_state.down(keys, key_id[0]) is False:
+                self._forget_key(key_id)
+        if self.pressed_key is not None and self.key_state.down(keys, self.pressed_key[0]) is False:
+            self._stop_released_key()
 
     def request_exit(self, source):
         from python_qt_binding.QtWidgets import QApplication
@@ -343,6 +375,7 @@ class CartesianHoldWindow:
 
     def key_press(self, event):
         key = event.text().lower()
+        key_id = self._key_id(event)
         ctrl_c = event.key() == self.Qt.Key_C and bool(event.modifiers() & self.Qt.ControlModifier)
         functional_key = (
             ctrl_c
@@ -355,12 +388,13 @@ class CartesianHoldWindow:
         )
         if functional_key and not event.isAutoRepeat():
             from python_qt_binding.QtGui import QKeySequence
-            if event.key() not in self.displayed_keys:
-                self.log.event(f"Key {QKeySequence(event.key()).toString() or event.text().upper()} pressed.")
-            self.displayed_keys.pop(event.key(), None)
-            self.displayed_keys[event.key()] = QKeySequence(event.key()).toString() or event.text().upper()
+            label = QKeySequence(event.key()).toString() or event.text().upper()
+            if key_id not in self.displayed_keys:
+                self.log.event(f"Key {label} pressed.")
+            self.displayed_keys.pop(key_id, None)
+            self.displayed_keys[key_id] = label
             self._refresh_key_display()
-        if event.key() == self.pressed_code:
+        if key_id == self.pressed_key:
             # The held key's auto-repeat is another press, not a new coordinate axis.
             self.release_timer.stop()
             return
@@ -388,13 +422,13 @@ class CartesianHoldWindow:
             result = self.node.save_home() if key == "3" else self.node.request_pose("Init" if key == "1" else "Home")
             if not result.startswith("rejected"):
                 self.release_timer.stop()
-                self.pressed_code = None
-                self.pressed_scan = 0
+                self.pressed_key = None
             self._set_status(result, "warning" if result.startswith("rejected") else "info")
             self._refresh_key_display()
             return
         if event.key() == self.Qt.Key_Space:
-            self.pressed_code = None
+            self.release_timer.stop()
+            self.pressed_key = None
             self.node.stop()
             self._refresh_key_display()
             self._set_status("STOP requested (not a hardware E-stop).")
@@ -410,13 +444,12 @@ class CartesianHoldWindow:
             axis, direction = 6, -1
         else:
             return
-        self.release_timer.stop()
         result = self.node.press_hold(axis, direction)
         if not result.startswith(("rejected", "waiting")):
             # A rejected second key must not discard the active X key: its
             # eventual KeyRelease still has to stop an upward escape jog.
-            self.pressed_code = event.key()
-            self.pressed_scan = int(event.nativeScanCode() or 0)
+            self.release_timer.stop()
+            self.pressed_key = key_id
         self._refresh_key_display()
         self._set_status(f"{CARTESIAN_AXES[axis]}: {result}.",
                          "warning" if result.startswith(("rejected", "waiting")) else "info")
@@ -424,31 +457,28 @@ class CartesianHoldWindow:
     def key_release(self, event):
         if event.isAutoRepeat():
             return
+        key_id = self._key_id(event)
+        if key_id not in self.displayed_keys and key_id != self.pressed_key:
+            return
         # Preserve the display across X11's synthetic auto-repeat releases.
-        scan = int(event.nativeScanCode() or
-                   (self.pressed_scan if event.key() == self.pressed_code else 0))
-        action = hold_release_action(self.key_state.down(scan))
+        action = hold_release_action(self.key_state.down(self.key_state.snapshot(), key_id[0]))
         if action != "ignore":
-            label = self.displayed_keys.pop(event.key(), None)
-            if label is not None:
-                self.log.event(f"Key {label} released.")
+            self._forget_key(key_id)
             self._refresh_key_display()
-        if event.key() != self.pressed_code:
+        if key_id != self.pressed_key:
             return
         if action == "ignore":
             # Linux auto-repeat emits KeyRelease while the key remains down.
             self.release_timer.stop()
             return
         if action == "release":
-            self.release(clear_keys=False)
-            self._set_status("Key released: stop requested.")
+            self._stop_released_key()
             return
-        self.pressed_scan = scan
         self.release_timer.start()
         self._set_status("Key release detected: decelerating after debounce.")
 
     def _refresh_key_display(self):
-        key = self.displayed_keys.get(self.pressed_code) if not self.node.hold_idle() else None
+        key = self.displayed_keys.get(self.pressed_key) if not self.node.hold_idle() else None
         if key is None:
             key = next(reversed(list(self.displayed_keys.values())), None)
         self.key_label.setText("Pressed key: " + (key or "None"))
@@ -467,6 +497,7 @@ class CartesianHoldWindow:
 
     def tick(self):
         try:
+            self._reconcile_keys()
             self._refresh_speed_display()
             self.node.hold_tick()
             transport = self.node.real_transport

@@ -28,7 +28,18 @@ from pro630_model import (HOME_HARDWARE_ANGLES_DEG as HOME_JOINTS_DEG,
 
 
 class DisplaySpinBox(PositiveZeroDisplay, QDoubleSpinBox):
-    pass
+    def _zero_if_empty(self):
+        if not self.cleanText().strip():
+            self.setValue(0.0)
+
+    def focusOutEvent(self, event):
+        self._zero_if_empty()
+        super().focusOutEvent(event)
+
+    def commit_value(self):
+        self._zero_if_empty()
+        self.interpretText()
+        return self.value()
 
 
 class GuiTransport(Node):
@@ -117,7 +128,6 @@ class ControlWindow(QMainWindow):
                 spin.setMinimumWidth(130)
                 value = QLabel('—')
                 value.setMinimumWidth(130)
-                value.setTextInteractionFlags(Qt.TextSelectableByMouse)
                 inner.addWidget(QLabel(name), i+1, 0)
                 inner.addWidget(spin, i+1, 1)
                 inner.addWidget(value, i+1, 2)
@@ -177,9 +187,7 @@ class ControlWindow(QMainWindow):
         self.refresh()
 
     def submit(self, kind, inputs):
-        for control in inputs:
-            control.interpretText()
-        self.send(kind, [control.value() for control in inputs])
+        self.send(kind, [control.commit_value() for control in inputs])
 
     def send_home(self):
         self.log.event('Home requested.')
