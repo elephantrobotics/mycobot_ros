@@ -226,18 +226,16 @@ class Pro630SliderWindow(QMainWindow):
             target_box.setFont(actual_label.font())
             target_box.setAlignment(actual_label.alignment())
 
+            # The target box is read-only. Writing its value back into the
+            # slider during a drag calls setValue while the mouse is down, and
+            # the handle plus the target text stay painted at an older step.
+            # Execute still reads the updated box value. Repaint after release
+            # so both widgets show the released slider step.
             slider.valueChanged.connect(
-                lambda value, box=target_box, scale=scale: box.setValue(
-                    value / scale
-                )
+                lambda value, index=row - 1: self._slider_moved(index, value)
             )
-            target_box.valueChanged.connect(
-                lambda value, control=slider, scale=scale: control.setValue(
-                    round(value * scale)
-                )
-            )
-            target_box.valueChanged.connect(
-                lambda value, index=row - 1: self._target_edited(index, value)
+            slider.sliderReleased.connect(
+                lambda index=row - 1: self._slider_released(index)
             )
 
             grid.addWidget(QLabel(label), row, 0)
@@ -304,6 +302,65 @@ class Pro630SliderWindow(QMainWindow):
         if self.target_initialized:
             self.user_edited_target = True
 
+    def _slider_moved(self, index, value):
+        """Copy the slider step into the read-only target box without moving the slider."""
+        box = self.target_boxes[index]
+        previous = box.value()
+        box.blockSignals(True)
+        try:
+            box.setValue(value / JOINT_SLIDER_SCALES[index])
+        finally:
+            box.blockSignals(False)
+        if box.value() != previous:
+            self._target_edited(index, box.value())
+        if not self.sliders[index].isSliderDown():
+            QTimer.singleShot(0, self._present_panel)
+
+    def _slider_released(self, index):
+        """Paint the target and handle at the step where the mouse button was released."""
+        slider = self.sliders[index]
+        box = self.target_boxes[index]
+        released = slider.value()
+        previous = box.value()
+        box.blockSignals(True)
+        slider.blockSignals(True)
+        try:
+            box.setValue(released / JOINT_SLIDER_SCALES[index])
+            slider.setValue(released)
+        finally:
+            slider.blockSignals(False)
+            box.blockSignals(False)
+        if box.value() != previous:
+            self._target_edited(index, box.value())
+        QTimer.singleShot(0, self._present_panel)
+
+    def _flush_window(self):
+        """Submit a full-window damage rect so Xwayland presents updated child widgets."""
+        panel = self.centralWidget()
+        if panel is not None:
+            panel.repaint()
+        self.repaint()
+
+    def _present_panel(self):
+        """Redraw every target, slider, measured value, button and status line.
+
+        A child-sized update can be dropped on the Ubuntu Xwayland display,
+        and repainting only the top-level QMainWindow skips child controls.
+        Repainting each control explicitly and then flushing the top-level
+        window updates all pixels without adding idle timer load.
+        """
+        for slider, box, label in zip(self.sliders, self.target_boxes, self.actual_labels):
+            edit = box.lineEdit()
+            if edit is not None:
+                edit.repaint()
+            box.repaint()
+            slider.repaint()
+            label.repaint()
+        self.execute_button.repaint()
+        self.force_execute_button.repaint()
+        self.status_label.repaint()
+        self._flush_window()
+
     def _load_model_targets(self, positions):
         """Keep loaded model targets exact despite display rounding/offsets."""
         for index, (box, slider, value, limits) in enumerate(zip(
@@ -318,6 +375,7 @@ class Pro630SliderWindow(QMainWindow):
             finally:
                 box.blockSignals(False)
                 slider.blockSignals(False)
+        self._present_panel()
 
     def _log_target(self, kind):
         # Describe the visible targets; ROS still carries model-frame radians.
@@ -334,45 +392,72 @@ class Pro630SliderWindow(QMainWindow):
             and state_is_finite
         )
 
+        dirty = False
+        flushed = False
         if actual is not None:
             for index, (label, value) in enumerate(zip(self.actual_labels, actual)):
-                label.setText(
+                text = (
                     "NaN"
                     if not math.isfinite(value)
                     else format_fixed(model_to_hardware(value, index, radians=True),
                                       JOINT_DISPLAY_DECIMALS[index])
                 )
+                if label.text() != text:
+                    label.setText(text)
+                    label.repaint()
+                    dirty = True
         if feedback_ok and not self.target_initialized:
             self.target_initialized = True
             self._load_model_targets(actual)
             self.user_edited_target = False
+            flushed = True
 
         can_execute = feedback_ok and not self.node.command_busy()
-        self.execute_button.setEnabled(can_execute)
-        self.force_execute_button.setEnabled(self.node.environment != "simulation" or can_execute)
+        can_force = self.node.environment != "simulation" or can_execute
+        if self.execute_button.isEnabled() != can_execute:
+            self.execute_button.setEnabled(can_execute)
+            self.execute_button.repaint()
+            dirty = True
+        if self.force_execute_button.isEnabled() != can_force:
+            self.force_execute_button.setEnabled(can_force)
+            self.force_execute_button.repaint()
+            dirty = True
         if not feedback_ok:
             self.last_status = None
-            self._set_status(
+            if self._set_status(
                 (f"Execute disabled: real robot feedback is stale (age {time.monotonic() - actual_time:.1f}s)."
                  if actual is not None else "Execute disabled: waiting for real robot feedback.")
                 if self.node.environment == "real"
                 else "Execute disabled: Gazebo position/velocity feedback is missing, stale, or contains NaN. Restart/reset the simulation first.",
-                state="unavailable", level="warning"
-            )
+                state="unavailable", level="warning", force_repaint=False
+            ):
+                flushed = True
         else:
             self.log.state("feedback", "available", "Position feedback available.")
         if feedback_ok and (status != self.last_status or revision != self.last_status_revision):
             self.last_status = status
             self.last_status_revision = revision
             self._set_status(status, log=False)
+            flushed = True
+        if dirty and not flushed:
+            self._flush_window()
 
-    def _set_status(self, text, *, state=None, level='info', log=True):
-        self.status_label.setText(text)
+    def _set_status(self, text, *, state=None, level='info', log=True, force_repaint=True):
+        changed = self.status_label.text() != text
+        if changed:
+            self.status_label.setText(text)
         if log:
             if state is None:
                 self.log.event(text, level)
             else:
                 self.log.state('feedback', state, text, level)
+        if changed or force_repaint:
+            self.status_label.repaint()
+            self.execute_button.repaint()
+            self.force_execute_button.repaint()
+            self._flush_window()
+            return True
+        return False
 
     def closeEvent(self, event):
         self.log.event('Slider window closed.')
@@ -466,13 +551,12 @@ class Pro630SliderWindow(QMainWindow):
         )
 
     def _target_positions_rad(self):
-        """Read radian targets and clamp display rounding to exact URDF limits."""
+        """Send the radian value shown on screen, not a more precise hidden target."""
         positions = []
         for index, (box, (lower, upper)) in enumerate(zip(self.target_boxes, self.node.joint_limits)):
             box.interpretText()
-            value = self._model_targets[index]
-            if value is None:
-                value = hardware_to_model(box.value(), index, radians=True)
+            shown = round(box.value(), JOINT_DISPLAY_DECIMALS[index])
+            value = hardware_to_model(shown, index, radians=True)
             positions.append(min(max(value, lower), upper))
         if self.node.with_gripper:
             positions[-1] = round(positions[-1] * 100) / 100.0
